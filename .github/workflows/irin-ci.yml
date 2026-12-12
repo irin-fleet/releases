@@ -1,0 +1,64 @@
+name: irin-ci
+
+# Runs CI for the PRIVATE repo irin-fleet/irin on this public repo's free minutes.
+# No irin source lives here. It is checked out at run time with a read-only deploy key.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "irin commit sha (40 hex chars) or branch name; blank = main"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "irin-*"   # pushed by irin's trigger workflow, tag name = irin-<40-char sha>
+
+permissions:
+  contents: read
+
+concurrency:
+  group: irin-ci-${{ github.ref_name }}-${{ inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REF_NAME: ${{ github.ref_name }}
+      INPUT_SHA: ${{ inputs.sha }}
+      EVENT: ${{ github.event_name }}
+    steps:
+      - name: Resolve irin ref
+        id: ref
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            ref="${REF_NAME#irin-}"
+          else
+            ref="${INPUT_SHA:-main}"
+          fi
+          if ! printf '%s' "$ref" | grep -Eq '^([0-9a-f]{40}|[A-Za-z0-9._/-]{1,100})$'; then
+            echo "Refusing odd ref" ; exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Testing irin at: $ref"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: irin-fleet/irin
+          ref: ${{ steps.ref.outputs.ref }}
+          ssh-key: ${{ secrets.IRIN_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run test:e2e
+        env:
+          CI: "true"
